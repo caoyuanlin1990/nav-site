@@ -3891,6 +3891,139 @@ try{navStorage.setItem("nav_schema_version",V);}catch(_){}
   window.addEventListener("online",()=>{try{setSyncDot(dirty?"pending":"clean",dirty?"网络已恢复，仍有本地更改待同步":"网络已恢复");}catch(_){}});
 })();
 </script>
+<script>
+(() => {
+  const STORAGE_VER_KEY = "__nav_worker_base_version__";
+  let serverVersion = Number(sessionStorage.getItem(STORAGE_VER_KEY));
+  if (!Number.isInteger(serverVersion) || serverVersion < 0) serverVersion = null;
+
+  const origFetch = window.fetch.bind(window);
+
+  async function syncServerVersion(preferredUrl) {
+    const candidates = [];
+    if (preferredUrl) {
+      const u = new URL(preferredUrl, location.origin);
+      candidates.push(`${u.origin}/api/admin/data`);
+      candidates.push(`${u.origin}/get`);
+    }
+    candidates.push("/api/admin/data", "/get");
+
+    for (const ep of [...new Set(candidates)]) {
+      try {
+        const res = await origFetch(ep, { credentials: "include" });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (typeof data?.version === "number") {
+          serverVersion = data.version;
+          sessionStorage.setItem(STORAGE_VER_KEY, String(serverVersion));
+          return serverVersion;
+        }
+      } catch (_) {}
+    }
+    return serverVersion;
+  }
+
+  function askManualConfirm(baseVer) {
+    const verText = baseVer === null ? "未知（将先尝试读取）" : `v${baseVer}`;
+    return window.confirm(
+      `确认将当前导航数据手动覆盖保存到云端吗？\n当前基准版本：${verText}`
+    );
+  }
+
+  window.fetch = async (input, init = {}) => {
+    const urlStr = typeof input === "string" ? input : input?.url || "";
+    const method = (init.method || input?.method || "GET").toUpperCase();
+    const isSet = method === "POST" && /\/set(?:\?|$)/.test(urlStr);
+    const isRead = method === "GET" && /(\/get|\/api\/admin\/data)(?:\?|$)/.test(urlStr);
+
+    if (!isSet) {
+      const res = await origFetch(input, init);
+      if (isRead && res.ok) {
+        try {
+          const clone = res.clone();
+          const data = await clone.json();
+          if (typeof data?.version === "number") {
+            serverVersion = data.version;
+            sessionStorage.setItem(STORAGE_VER_KEY, String(serverVersion));
+          }
+        } catch (_) {}
+      }
+      return res;
+    }
+
+    // 1. 解析原请求体，兼容直接传 config 对象或已包 { data } 的结构
+    let rawBody = {};
+    try {
+      rawBody = typeof init.body === "string" ? JSON.parse(init.body) : (init.body || {});
+    } catch (_) {
+      rawBody = {};
+    }
+
+    const payloadData =
+      rawBody && typeof rawBody.data === "object" && rawBody.data !== null
+        ? rawBody.data
+        : rawBody;
+
+    // 2. 确保先拿到最新 baseVersion
+    let baseVersion =
+      typeof rawBody.baseVersion === "number" ? rawBody.baseVersion : serverVersion;
+    if (baseVersion === null) {
+      baseVersion = await syncServerVersion(urlStr);
+    }
+
+    // 3. 强制走手动确认，避免自动/静默保存触发 409
+    if (rawBody.confirmUpdate !== true) {
+      const ok = askManualConfirm(baseVersion);
+      if (!ok) {
+        return new Response(
+          JSON.stringify({ error: "已取消保存" }),
+          { status: 409, headers: { "Content-Type": "application/json; charset=utf-8" } }
+        );
+      }
+    }
+
+    const nextInit = {
+      ...init,
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(init.headers || {}),
+      },
+      body: JSON.stringify({
+        data: payloadData,
+        confirmUpdate: true,
+        baseVersion: baseVersion ?? 0,
+      }),
+    };
+
+    const res = await origFetch(input, nextInit);
+
+    if (res.ok) {
+      try {
+        const data = await res.clone().json();
+        if (typeof data?.version === "number") {
+          serverVersion = data.version;
+          sessionStorage.setItem(STORAGE_VER_KEY, String(serverVersion));
+        }
+      } catch (_) {}
+      return res;
+    }
+
+    // 4. 若因版本过期返回 409，同步最新 serverVersion 并提示手动重试
+    if (res.status === 409) {
+      try {
+        const errData = await res.clone().json();
+        if (typeof errData?.serverVersion === "number") {
+          serverVersion = errData.serverVersion;
+          sessionStorage.setItem(STORAGE_VER_KEY, String(serverVersion));
+        }
+      } catch (_) {}
+    }
+
+    return res;
+  };
+})();
+</script>
 
 </body>
 </html>
