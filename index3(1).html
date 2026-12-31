@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>云端导航台（Worker 对齐版）</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #162032;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --border: #334155;
+      --accent: #38bdf8;
+      --accent-2: #0284c7;
+      --danger: #ef4444;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 20px;
+      background: rgba(15, 23, 42, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .badge {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(34,197,94,.4); }
+    .badge.warn { color: var(--warn); border-color: rgba(245,158,11,.4); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input, textarea, select, button {
+      font: inherit;
+      color: var(--text);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+    }
+    button {
+      cursor: pointer;
+      background: var(--panel);
+      transition: border-color .15s, background .15s;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent-2); border-color: var(--accent); }
+    button.danger { border-color: rgba(239,68,68,.5); color: #fca5a5; }
+    main { max-width: 1180px; margin: 20px auto; padding: 0 20px 60px; }
+    .cats { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .cat-btn.active { background: var(--accent-2); border-color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      display: block;
+      text-decoration: none;
+      color: inherit;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--cat-color, var(--accent));
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .card:hover { border-color: var(--accent); }
+    .card-title { font-weight: 600; margin-bottom: 4px; }
+    .card-meta { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+    .section-title { margin: 22px 0 10px; font-size: 15px; color: var(--muted); }
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 60;
+      max-width: 420px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--accent);
+      box-shadow: 0 10px 30px rgba(0,0,0,.45);
+      display: none;
+    }
+    .toast.error { border-color: var(--danger); color: #fecaca; }
+    dialog {
+      width: min(760px, 94vw);
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0;
+    }
+    dialog::backdrop { background: rgba(0,0,0,.65); }
+    .dlg-head {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 18px; border-bottom: 1px solid var(--border); font-weight: 700;
+    }
+    .dlg-body { padding: 18px; display: grid; gap: 16px; }
+    .box {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: grid;
+      gap: 10px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .row > * { flex: 1 1 160px; }
+    textarea.json-editor {
+      width: 100%;
+      min-height: 260px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+    }
+    .hint { font-size: 12px; color: var(--muted); }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .tabs button.active { background: var(--accent-2); border-color: var(--accent); }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span id="siteTitle">云端导航台</span>
+      <span id="adminBadge" class="badge">管理员：未登录</span>
+      <span id="syncBadge" class="badge">同步态：未验证</span>
+    </div>
+    <div class="toolbar">
+      <input id="apiBaseInput" type="url" placeholder="Worker 地址（同域可留空）" style="width: 240px;" />
+      <button id="btnApplyBase">应用地址</button>
+      <input id="searchInput" type="search" placeholder="搜索当前视图..." style="width: 180px;" />
+      <button id="btnRefreshPublic">刷新公开页</button>
+      <button id="btnOpenConsole" class="primary">控制台 / 同步</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="categoryBar" class="cats"></div>
+    <div id="lockedNotice" class="box hidden">
+      <div><strong>该分类受密码保护</strong></div>
+      <div class="hint">后端未返回未解锁分类的数据。输入密码（10~256 位）解锁后将读取 <code>/api/category/data</code>。</div>
+      <div class="row">
+        <input id="unlockPasswordInput" type="password" placeholder="输入分类密码（10~256 位）" />
+        <button id="btnUnlockCategory" class="primary">解锁并加载</button>
+      </div>
+    </div>
+
+    <div id="recentSection" class="hidden">
+      <div class="section-title">最近记录（来自后端返回）</div>
+      <div id="recentGrid" class="grid"></div>
+    </div>
+
+    <div class="section-title">导航条目</div>
+    <div id="itemsGrid" class="grid"></div>
+  </main>
+
+  <dialog id="consoleDialog">
+    <div class="dlg-head">
+      <span>后端控制台（严格对齐 Worker 路由）</span>
+      <button id="btnCloseConsole">关闭</button>
+    </div>
+    <div class="dlg-body">
+      <div class="tabs">
+        <button data-tab="admin" class="active">管理员认证</button>
+        <button data-tab="sync">同步与整包保存</button>
+        <button data-tab="categoryPwd">分类密码管理</button>
+        <button data-tab="settings">管理员设置</button>
+      </div>
+
+      <!-- Tab 1: 管理员 -->
+      <section id="tab-admin" class="box">
+        <div class="row">
+          <button id="btnCheckAdmin">检查会话</button>
+          <button id="btnAdminLogout" class="danger">退出管理员</button>
+          <button id="btnLoadAdminData">读取完整 nav_config</button>
+        </div>
+        <div class="row">
+          <input id="adminLoginPwd" type="password" placeholder="管理员密码（10~256 位）" />
+          <button id="btnAdminLogin" class="primary">登录</button>
+        </div>
+        <details>
+          <summary>首次初始化（/api/admin/setup）</summary>
+          <div class="row" style="margin-top:8px;">
+            <input id="setupToken" type="password" placeholder="ADMIN_SETUP_TOKEN" />
+            <input id="setupPwd" type="password" placeholder="新管理员密码（10~256 位）" />
+            <button id="btnAdminSetup">初始化</button>
+          </div>
+        </details>
+        <details>
+          <summary>修改管理员密码（/api/admin/password/change）</summary>
+          <div class="row" style="margin-top:8px;">
+            <input id="adminOldPwd" type="password" placeholder="当前密码" />
+            <input id="adminNewPwd" type="password" placeholder="新密码（10~256 位）" />
+            <button id="btnAdminChangePwd">修改密码</button>
+          </div>
+        </details>
+      </section>
+
+      <!-- Tab 2: 同步与整包保存 -->
+      <section id="tab-sync" class="box hidden">
+        <div class="hint">后端无单条 CRUD 接口。编辑整份 <code>nav_config</code> JSON 后，需手动勾选确认并携带 <code>baseVersion</code> 调用 <code>POST /set</code>。</div>
+        <div class="row">
+          <input id="syncVerifyPwd" type="password" placeholder="同步密码（10~256 位）" />
+          <button id="btnSyncVerify" class="primary">验证同步密码</button>
+          <button id="btnSyncLogout">退出同步</button>
+          <button id="btnSyncLoad">读取 /get</button>
+        </div>
+        <div class="row">
+          <button id="btnSyncPwdStatus">查同步密码状态（需管理员）</button>
+          <input id="syncOldPwd" type="password" placeholder="旧同步密码（首次可空）" />
+          <input id="syncNewPwd" type="password" placeholder="新同步密码（10~256 位）" />
+          <button id="btnSyncSetPwd">设置/修改同步密码</button>
+        </div>
+        <div class="row">
+          <span class="badge" id="baseVersionBadge">baseVersion: 未读取</span>
+          <label style="display:flex;align-items:center;gap:6px;flex:0 0 auto;">
+            <input id="confirmUpdateCheck" type="checkbox" />
+            <span>手动确认覆盖云端（confirmUpdate: true）</span>
+          </label>
+          <button id="btnSyncSave" class="primary">提交 POST /set</button>
+        </div>
+        <textarea id="configEditor" class="json-editor" placeholder='{"lines":[],"catColors":{},"recent":[],"protectedCategories":[]}'></textarea>
+      </section>
+
+      <!-- Tab 3: 分类密码管理 -->
+      <section id="tab-categoryPwd" class="box hidden">
+        <div class="hint">所有分类密码操作均需管理员登录；分类名不超过 100 字符，密码 10~256 位。</div>
+        <div class="row">
+          <input id="mgmtCatName" type="text" maxlength="100" placeholder="分类名称" />
+          <input id="mgmtCatPwd" type="password" placeholder="密码（设置时必填）" />
+          <button id="btnCatSet" class="primary">设置密码</button>
+          <button id="btnCatRemove" class="danger">移除保护</button>
+        </div>
+        <div class="row">
+          <input id="mgmtCatOldPwd" type="password" placeholder="当前分类密码" />
+          <input id="mgmtCatNewPwd" type="password" placeholder="新分类密码（10~256 位）" />
+          <button id="btnCatChange">修改密码</button>
+        </div>
+      </section>
+
+      <!-- Tab 4: 管理员设置 -->
+      <section id="tab-settings" class="box hidden">
+        <div class="row">
+          <button id="btnLoadSettings">读取 /api/settings</button>
+          <button id="btnSaveSettings" class="primary">保存 PUT /api/settings</button>
+        </div>
+        <textarea id="settingsEditor" class="json-editor" placeholder='{"siteTitle":"云端导航台"}'></textarea>
+      </section>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const state = {
+      apiBase: new URLSearchParams(location.search).get("api") || "",
+      publicData: { lines: [], catColors: {}, recent: [], protectedCategories: [] },
+      activeCategory: "__ALL__",
+      unlockedCategoryData: null,
+      adminAuthed: false,
+      syncVerified: false,
+      baseVersion: null,
+      search: "",
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg, isError = false) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.className = isError ? "toast error" : "toast";
+      el.style.display = "block";
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => { el.style.display = "none"; }, 3600);
+    }
+
+    function apiUrl(path) {
+      const base = state.apiBase.trim().replace(/\/+$/, "");
+      return `${base}${path}`;
+    }
+
+    async function api(path, { method = "GET", body } = {}) {
+      const opts = {
+        method,
+        credentials: "include",
+        headers: {},
+      };
+      if (body !== undefined) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(apiUrl(path), opts);
+      const text = await res.text();
+      let data;
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+      if (!res.ok) {
+        const err = new Error(data?.error || `HTTP ${res.status}`);
+        err.status = res.status;
+        err.data = data;
+        throw err;
+      }
+      return data;
+    }
+
+    function isSafeUrl(u) {
+      try {
+        const parsed = new URL(u);
+        return parsed.protocol === "https:" || parsed.protocol === "http:";
+      } catch {
+        return false;
+      }
+    }
+
+    function renderBadges() {
+      const ab = $("adminBadge");
+      ab.textContent = state.adminAuthed ? "管理员：已登录" : "管理员：未登录";
+      ab.className = state.adminAuthed ? "badge ok" : "badge";
+
+      const sb = $("syncBadge");
+      sb.textContent = state.syncVerified ? "同步态：已验证" : "同步态：未验证";
+      sb.className = state.syncVerified ? "badge ok" : "badge";
+
+      $("baseVersionBadge").textContent =
+        state.baseVersion === null ? "baseVersion: 未读取" : `baseVersion: ${state.baseVersion}`;
+    }
+
+    function getCategories() {
+      const set = new Set(["__ALL__"]);
+      for (const item of state.publicData.lines || []) {
+        const c = String(item?.category || "").trim() || "未分类";
+        set.add(c);
+      }
+      for (const c of state.publicData.protectedCategories || []) {
+        set.add(String(c).trim());
+      }
+      return [...set];
+    }
+
+    function renderCategories() {
+      const bar = $("categoryBar");
+      bar.innerHTML = "";
+      const protectedSet = new Set(state.publicData.protectedCategories || []);
+      for (const cat of getCategories()) {
+        const btn = document.createElement("button");
+        const isProtected = cat !== "__ALL__" && protectedSet.has(cat);
+        btn.className = "cat-btn" + (state.activeCategory === cat ? " active" : "");
+        btn.textContent = cat === "__ALL__" ? "全部公开" : (isProtected ? `🔒 ${cat}` : cat);
+        btn.onclick = () => selectCategory(cat);
+        bar.appendChild(btn);
+      }
+    }
+
+    function renderCards(container, list, catColors) {
+      container.innerHTML = "";
+      const q = state.search.trim().toLowerCase();
+      const filtered = (list || []).filter((it) => {
+        if (!it || typeof it !== "object") return false;
+        if (!q) return true;
+        return `${it.title || ""} ${it.url || ""} ${it.category || ""}`.toLowerCase().includes(q);
+      });
+      if (!filtered.length) {
+        container.innerHTML = `<div class="hint">暂无匹配条目</div>`;
+        return;
+      }
+      for (const it of filtered) {
+        const a = document.createElement("a");
+        a.className = "card";
+        const cat = String(it.category || "").trim() || "未分类";
+        a.style.setProperty("--cat-color", catColors?.[cat] || "#38bdf8");
+        if (isSafeUrl(it.url)) {
+          a.href = it.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+        } else {
+          a.href = "#";
+          a.onclick = (e) => { e.preventDefault(); showToast("链接协议不安全或无效", true); };
+        }
+        a.innerHTML = `
+          <div class="card-title">${escapeHtml(it.title || it.url || "未命名")}</div>
+          <div class="card-meta"><span>${escapeHtml(cat)}</span><span>${escapeHtml(hostOf(it.url))}</span></div>
+        `;
+        container.appendChild(a);
+      }
+    }
+
+    function hostOf(u) {
+      try { return new URL(u).host; } catch { return ""; }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (m) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
+
+    function renderMain() {
+      renderCategories();
+      const protectedSet = new Set(state.publicData.protectedCategories || []);
+      const catColors = state.publicData.catColors || {};
+      const isProtectedView = state.activeCategory !== "__ALL__" && protectedSet.has(state.activeCategory);
+
+      if (isProtectedView && !state.unlockedCategoryData) {
+        $("lockedNotice").classList.remove("hidden");
+        $("recentSection").classList.add("hidden");
+        $("itemsGrid").innerHTML = "";
+        return;
+      }
+      $("lockedNotice").classList.add("hidden");
+
+      if (isProtectedView && state.unlockedCategoryData) {
+        $("recentSection").classList.toggle("hidden", !(state.unlockedCategoryData.recent || []).length);
+        renderCards($("recentGrid"), state.unlockedCategoryData.recent, catColors);
+        renderCards($("itemsGrid"), state.unlockedCategoryData.lines, catColors);
+        return;
+      }
+
+      const lines = state.activeCategory === "__ALL__"
+        ? (state.publicData.lines || [])
+        : (state.publicData.lines || []).filter((i) => (String(i?.category || "").trim() || "未分类") === state.activeCategory);
+
+      $("recentSection").classList.toggle("hidden", !(state.publicData.recent || []).length);
+      renderCards($("recentGrid"), state.publicData.recent, catColors);
+      renderCards($("itemsGrid"), lines, catColors);
+    }
+
+    async function selectCategory(cat) {
+      state.activeCategory = cat;
+      state.unlockedCategoryData = null;
+      const protectedSet = new Set(state.publicData.protectedCategories || []);
+      if (cat !== "__ALL__" && protectedSet.has(cat)) {
+        try {
+          const data = await api(`/api/category/data?category=${encodeURIComponent(cat)}`);
+          state.unlockedCategoryData = data;
+        } catch {
+          // 未解锁时保持 lockedNotice 显示
+        }
+      }
+      renderMain();
+    }
+
+    async function loadPublic() {
+      const data = await api("/public/get");
+      state.publicData = {
+        lines: Array.isArray(data.lines) ? data.lines : [],
+        catColors: data.catColors && typeof data.catColors === "object" ? data.catColors : {},
+        recent: Array.isArray(data.recent) ? data.recent : [],
+        protectedCategories: Array.isArray(data.protectedCategories) ? data.protectedCategories : [],
+      };
+      renderMain();
+    }
+
+    async function checkAdminSession() {
+      try {
+        await api("/api/admin/session");
+        state.adminAuthed = true;
+      } catch {
+        state.adminAuthed = false;
+      }
+      renderBadges();
+    }
+
+    function validatePwdLen(p) {
+      if (typeof p !== "string" || p.length < 10 || p.length > 256) {
+        throw new Error("密码长度必须在 10 ~ 256 位之间");
+      }
+    }
+
+    // 事件绑定
+    $("btnApplyBase").onclick = async () => {
+      state.apiBase = $("apiBaseInput").value.trim();
+      state.unlockedCategoryData = null;
+      state.baseVersion = null;
+      await checkAdminSession();
+      await loadPublic().catch((e) => showToast(e.message, true));
+    };
+    $("btnRefreshPublic").onclick = () => loadPublic().catch((e) => showToast(e.message, true));
+    $("searchInput").oninput = (e) => { state.search = e.target.value; renderMain(); };
+
+    $("btnUnlockCategory").onclick = async () => {
+      try {
+        const pwd = $("unlockPasswordInput").value;
+        validatePwdLen(pwd);
+        await api("/api/category/password/verify", {
+          method: "POST",
+          body: { category: state.activeCategory, password: pwd },
+        });
+        $("unlockPasswordInput").value = "";
+        const data = await api(`/api/category/data?category=${encodeURIComponent(state.activeCategory)}`);
+        state.unlockedCategoryData = data;
+        renderMain();
+        showToast("分类已解锁");
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+
+    // 控制台切换
+    $("btnOpenConsole").onclick = async () => {
+      await checkAdminSession();
+      $("consoleDialog").showModal();
+    };
+    $("btnCloseConsole").onclick = () => $("consoleDialog").close();
+    document.querySelectorAll(".tabs button").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tabs button").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const target = btn.dataset.tab;
+        for (const sec of document.querySelectorAll("#consoleDialog section")) {
+          sec.classList.toggle("hidden", sec.id !== `tab-${target}`);
+        }
+      };
+    });
+
+    // 管理员动作
+    $("btnCheckAdmin").onclick = async () => {
+      await checkAdminSession();
+      showToast(state.adminAuthed ? "管理员会话有效" : "管理员未登录", !state.adminAuthed);
+    };
+    $("btnAdminLogin").onclick = async () => {
+      try {
+        const password = $("adminLoginPwd").value;
+        validatePwdLen(password);
+        await api("/api/admin/login", { method: "POST", body: { password } });
+        $("adminLoginPwd").value = "";
+        state.adminAuthed = true;
+        renderBadges();
+        showToast("管理员登录成功");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnAdminLogout").onclick = async () => {
+      try {
+        await api("/api/admin/logout", { method: "POST" });
+        state.adminAuthed = false;
+        renderBadges();
+        showToast("已退出管理员");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnAdminSetup").onclick = async () => {
+      try {
+        const setupToken = $("setupToken").value.trim();
+        const password = $("setupPwd").value;
+        validatePwdLen(password);
+        const r = await api("/api/admin/setup", { method: "POST", body: { setupToken, password } });
+        showToast(r.message || "初始化成功");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnAdminChangePwd").onclick = async () => {
+      try {
+        const oldPassword = $("adminOldPwd").value;
+        const newPassword = $("adminNewPwd").value;
+        validatePwdLen(newPassword);
+        const r = await api("/api/admin/password/change", { method: "POST", body: { oldPassword, newPassword } });
+        state.adminAuthed = false;
+        renderBadges();
+        showToast(r.message || "密码已修改");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnLoadAdminData").onclick = async () => {
+      try {
+        const data = await api("/api/admin/data");
+        state.baseVersion = Number(data?.version ?? 0);
+        $("configEditor").value = JSON.stringify(data, null, 2);
+        renderBadges();
+        showToast("已读取完整 nav_config");
+      } catch (e) { showToast(e.message, true); }
+    };
+
+    // 同步动作
+    $("btnSyncVerify").onclick = async () => {
+      try {
+        const password = $("syncVerifyPwd").value;
+        validatePwdLen(password);
+        await api("/api/sync/password/verify", { method: "POST", body: { password } });
+        $("syncVerifyPwd").value = "";
+        state.syncVerified = true;
+        renderBadges();
+        showToast("同步密码验证通过");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnSyncLogout").onclick = async () => {
+      try {
+        await api("/api/sync/logout", { method: "POST" });
+        state.syncVerified = false;
+        renderBadges();
+        showToast("已退出同步会话");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnSyncLoad").onclick = async () => {
+      try {
+        const data = await api("/get");
+        state.syncVerified = true;
+        state.baseVersion = Number(data?.version ?? 0);
+        $("configEditor").value = JSON.stringify(data, null, 2);
+        renderBadges();
+        showToast(`已读取 /get（version: ${state.baseVersion}）`);
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnSyncPwdStatus").onclick = async () => {
+      try {
+        const r = await api("/api/sync/password/status");
+        showToast(r.configured ? "同步密码已配置" : "尚未配置同步密码");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnSyncSetPwd").onclick = async () => {
+      try {
+        const oldPassword = $("syncOldPwd").value;
+        const newPassword = $("syncNewPwd").value;
+        validatePwdLen(newPassword);
+        const body = oldPassword ? { oldPassword, newPassword } : { newPassword };
+        const r = await api("/api/sync/password/set", { method: "POST", body });
+        state.syncVerified = false;
+        renderBadges();
+        showToast(r.message || "同步密码已更新");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnSyncSave").onclick = async () => {
+      try {
+        if (!$("confirmUpdateCheck").checked) {
+          throw new Error("请先勾选手动确认覆盖云端");
+        }
+        if (state.baseVersion === null) {
+          throw new Error("请先通过 /get 或管理员读取获取 baseVersion");
+        }
+        const parsed = JSON.parse($("configEditor").value);
+        const r = await api("/set", {
+          method: "POST",
+          body: {
+            data: parsed,
+            confirmUpdate: true,
+            baseVersion: state.baseVersion,
+          },
+        });
+        state.baseVersion = r.version;
+        renderBadges();
+        await loadPublic();
+        showToast(`保存成功，新版本 v${r.version}`);
+      } catch (e) {
+        if (e.status === 409 && typeof e.data?.serverVersion === "number") {
+          showToast(`${e.message}（服务端版本: ${e.data.serverVersion}）`, true);
+        } else {
+          showToast(e.message, true);
+        }
+      }
+    };
+
+    // 分类密码管理
+    $("btnCatSet").onclick = async () => {
+      try {
+        const category = $("mgmtCatName").value.trim();
+        const password = $("mgmtCatPwd").value;
+        validatePwdLen(password);
+        await api("/api/category/password/set", { method: "POST", body: { category, password } });
+        await loadPublic();
+        showToast("分类密码已设置");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnCatChange").onclick = async () => {
+      try {
+        const category = $("mgmtCatName").value.trim();
+        const oldPassword = $("mgmtCatOldPwd").value;
+        const newPassword = $("mgmtCatNewPwd").value;
+        validatePwdLen(newPassword);
+        await api("/api/category/password/change", { method: "POST", body: { category, oldPassword, newPassword } });
+        showToast("分类密码已修改");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnCatRemove").onclick = async () => {
+      try {
+        const category = $("mgmtCatName").value.trim();
+        await api("/api/category/password/remove", { method: "POST", body: { category } });
+        await loadPublic();
+        showToast("分类保护已移除");
+      } catch (e) { showToast(e.message, true); }
+    };
+
+    // 管理员设置
+    $("btnLoadSettings").onclick = async () => {
+      try {
+        const data = await api("/api/settings");
+        $("settingsEditor").value = JSON.stringify(data, null, 2);
+        if (data?.siteTitle) $("siteTitle").textContent = data.siteTitle;
+        showToast("已读取 /api/settings");
+      } catch (e) { showToast(e.message, true); }
+    };
+    $("btnSaveSettings").onclick = async () => {
+      try {
+        const parsed = JSON.parse($("settingsEditor").value);
+        await api("/api/settings", { method: "PUT", body: parsed });
+        if (parsed?.siteTitle) $("siteTitle").textContent = parsed.siteTitle;
+        showToast("设置已保存");
+      } catch (e) { showToast(e.message, true); }
+    };
+
+    // 启动
+    $("apiBaseInput").value = state.apiBase;
+    renderBadges();
+    checkAdminSession();
+    loadPublic().catch((e) => showToast(`加载公开数据失败：${e.message}`, true));
+  </script>
+</body>
+</html>
