@@ -163,6 +163,12 @@
       return data;
     }
 
+    // —— 分类名统一规范化（与后端约定一致）——
+    function normalizeCategory(raw) {
+      const s = String(raw ?? "").trim();
+      return s || "未分类";
+    }
+
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, (m) => ({
         "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
@@ -184,22 +190,26 @@
       }, 3000);
     }
 
+    function getProtectedSet() {
+      return new Set((state.publicData.protectedCategories || []).map(normalizeCategory));
+    }
+
     function getCategories() {
       const set = new Set(["__ALL__"]);
       for (const it of state.publicData.lines || []) {
-        const c = String(it?.category || "").trim() || "未分类";
-        set.add(c);
+        set.add(normalizeCategory(it?.category));
       }
       for (const c of state.publicData.protectedCategories || []) {
-        const s = String(c).trim(); if (s) set.add(s);
+        set.add(normalizeCategory(c));
       }
       return [...set];
     }
 
+    // 只重建分类栏（搜索时不调用）
     function renderCategories() {
       const bar = $("categoryBar");
       bar.innerHTML = "";
-      const protectedSet = new Set(state.publicData.protectedCategories || []);
+      const protectedSet = getProtectedSet();
       for (const cat of getCategories()) {
         const btn = document.createElement("button");
         const isProtected = cat !== "__ALL__" && protectedSet.has(cat);
@@ -227,7 +237,7 @@
       for (const it of filtered) {
         const a = document.createElement("a");
         a.className = "card";
-        const cat = String(it.category || "").trim() || "未分类";
+        const cat = normalizeCategory(it.category);
         a.style.setProperty("--cat-color", catColors?.[cat] || "#38bdf8");
         if (isSafeUrl(it.url)) {
           a.href = it.url; a.target = "_blank"; a.rel = "noopener noreferrer";
@@ -243,12 +253,14 @@
       }
     }
 
-    function renderMain() {
-      renderCategories();
-      const protectedSet = new Set(state.publicData.protectedCategories || []);
+    function renderMain({ rebuildCategories = true } = {}) {
+      if (rebuildCategories) renderCategories();
+
+      const protectedSet = getProtectedSet();
       const catColors = state.publicData.catColors || {};
       const isProtectedView = state.activeCategory !== "__ALL__" && protectedSet.has(state.activeCategory);
 
+      // 受保护且未解锁：只显示解锁框，不请求数据
       if (isProtectedView && !state.unlockedCategoryData) {
         $("lockedNotice").style.display = "grid";
         $("recentSection").style.display = "none";
@@ -259,6 +271,7 @@
       }
       $("lockedNotice").style.display = "none";
 
+      // 受保护且已解锁
       if (isProtectedView && state.unlockedCategoryData) {
         $("recentSection").style.display = (state.unlockedCategoryData.recent || []).length ? "block" : "none";
         renderCards($("recentGrid"), state.unlockedCategoryData.recent, catColors);
@@ -267,9 +280,10 @@
         return;
       }
 
+      // 公开视图
       const lines = state.activeCategory === "__ALL__"
         ? (state.publicData.lines || [])
-        : (state.publicData.lines || []).filter((i) => (String(i?.category || "").trim() || "未分类") === state.activeCategory);
+        : (state.publicData.lines || []).filter((i) => normalizeCategory(i?.category) === state.activeCategory);
 
       $("recentSection").style.display = (state.publicData.recent || []).length ? "block" : "none";
       renderCards($("recentGrid"), state.publicData.recent, catColors);
@@ -277,18 +291,10 @@
       renderCards($("itemsGrid"), lines, catColors);
     }
 
+    // 点击分类：受保护分类不自动请求，只显示解锁框
     async function selectCategory(cat) {
       state.activeCategory = cat;
       state.unlockedCategoryData = null;
-      const protectedSet = new Set(state.publicData.protectedCategories || []);
-      if (cat !== "__ALL__" && protectedSet.has(cat)) {
-        try {
-          const data = await api(`/api/category/data?category=${encodeURIComponent(cat)}`);
-          state.unlockedCategoryData = data;
-        } catch (e) {
-          if (e.status !== 401 && e.status !== 403) toast(`读取分类数据失败：${e.message}`, true);
-        }
-      }
       renderMain();
     }
 
@@ -303,8 +309,15 @@
       renderMain();
     }
 
-    $("searchInput").oninput = (e) => { state.search = e.target.value; renderMain(); };
+    // 搜索防抖，且不重建分类栏
+    let searchTimer = null;
+    $("searchInput").oninput = (e) => {
+      state.search = e.target.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => renderMain({ rebuildCategories: false }), 200);
+    };
 
+    // 解锁：verify 成功后显式拉取数据
     $("btnUnlock").onclick = async () => {
       try {
         const pwd = $("unlockPasswordInput").value;
@@ -318,7 +331,7 @@
         $("unlockPasswordInput").value = "";
         const data = await api(`/api/category/data?category=${encodeURIComponent(state.activeCategory)}`);
         state.unlockedCategoryData = data;
-        renderMain();
+        renderMain({ rebuildCategories: false });
         toast("分类已解锁");
       } catch (e) { toast(e.message, true); }
     };
