@@ -220,14 +220,14 @@
       background:var(--panel);
       border:1px solid var(--border-soft);
       border-radius:var(--radius);
-      padding:17px 18px 16px;
+      padding:17px 18px 15px;
       overflow:hidden;
       isolation:isolate;
       transition:transform .25s var(--ease),border-color .25s var(--ease),box-shadow .25s var(--ease),background .25s var(--ease);
       backdrop-filter:blur(8px);
       -webkit-backdrop-filter:blur(8px);
       content-visibility:auto;
-      contain-intrinsic-size:auto 100px;
+      contain-intrinsic-size:auto 88px;
     }
     .card::before{
       content:"";position:absolute;left:0;top:0;bottom:0;width:4px;
@@ -283,20 +283,15 @@
     }
     .card .meta{
       font-size:12px;color:var(--muted);
-      display:flex;justify-content:space-between;align-items:center;gap:8px;
+      display:flex;align-items:center;gap:8px;
     }
     .card .meta .cat{
       color:var(--text-2);
-      padding:2px 10px;border-radius:999px;
+      padding:3px 11px;border-radius:999px;
       background:color-mix(in srgb,var(--cat-color,var(--accent)) 12%, transparent);
       border:1px solid color-mix(in srgb,var(--cat-color,var(--accent)) 26%, transparent);
       font-size:11px;font-weight:600;
-      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:58%;
-    }
-    .card .meta .host{
-      overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-      font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
-      font-size:11px;letter-spacing:.01em;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;
     }
     .card .arrow{
       position:absolute;right:14px;top:14px;width:14px;height:14px;
@@ -319,7 +314,7 @@
     .empty svg{width:34px;height:34px;opacity:.4}
     .skeleton-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(252px,1fr));gap:15px}
     .skeleton{
-      height:96px;border-radius:var(--radius);
+      height:88px;border-radius:var(--radius);
       border:1px solid var(--border-soft);
       background:linear-gradient(100deg,rgba(20,29,46,.8) 20%,rgba(31,44,70,.95) 42%,rgba(20,29,46,.8) 64%);
       background-size:220% 100%;
@@ -657,7 +652,6 @@
       );
     };
 
-    /* 一次遍历统计各分类条目数，避免重复扫描 */
     const buildCountMap = () => {
       const publicLines = getPublicLines();
       const map = new Map([[CONFIG.ALL_CATEGORY, publicLines.length]]);
@@ -668,12 +662,11 @@
       return map;
     };
 
-    /* 当前视图下可见的条目集合（用于统计与渲染保持一致） */
     const getVisibleLines = () => {
       const cat = state.activeCategory;
       if (isProtectedCategory(cat)) {
         const unlocked = state.unlockedData.get(cat);
-        if (!unlocked) return null; // 锁定中
+        if (!unlocked) return null;
         return Array.isArray(unlocked.lines) ? unlocked.lines : [];
       }
       const publicLines = getPublicLines();
@@ -706,7 +699,6 @@
         }, CONFIG.TOAST_DURATION_MS);
       };
 
-      /* 统计：条目数随当前视图变化，分类数为全局 */
       const renderStats = () => {
         const visible = getVisibleLines();
         const totalEl = $("statTotal");
@@ -726,7 +718,6 @@
         $("statCats").textContent = cats.length;
       };
 
-      /* 分类栏：数据未变时复用节点，仅更新激活态与徽章，保留焦点 */
       let lastCatKey = "";
       const renderCategories = () => {
         const bar = $("categoryBar");
@@ -736,7 +727,6 @@
         const key = cats.map((c) => `${c}|${protectedSet.has(c) ? "p" : "o"}`).join("\u0001");
 
         if (key === lastCatKey && bar.children.length === cats.length) {
-          // 仅更新状态
           cats.forEach((cat, i) => {
             const btn = bar.children[i];
             if (!btn) return;
@@ -778,7 +768,6 @@
         }
         bar.appendChild(frag);
 
-        // 重建后恢复焦点
         if (hadFocusInside) {
           const target = bar.querySelector(".chip.active") || activeBtnBefore || bar.firstElementChild;
           if (target) target.focus({ preventScroll: true });
@@ -826,7 +815,6 @@
               toast("链接协议不安全或无效", true);
             };
           }
-          const host = hostOf(it.url) || "无效链接";
           const title = it.title || it.url || "未命名";
           const fav = faviconUrl(it.url);
           const fallbackInitial = escapeHtml(initialOf(title));
@@ -842,7 +830,6 @@
             </div>
             <div class="meta">
               <span class="cat">${escapeHtml(cat)}</span>
-              <span class="host">${escapeHtml(host)}</span>
             </div>
           `;
           frag.appendChild(a);
@@ -850,7 +837,6 @@
         container.appendChild(frag);
       };
 
-      /* 事件委托：容器级 favicon 加载失败回退，避免每卡一个监听器 */
       let delegateBound = false;
       const bindFaviconFallback = () => {
         if (delegateBound) return;
@@ -875,7 +861,6 @@
         if (protectedView && !unlocked) {
           $("lockedNotice").style.display = "grid";
           $("recentSection").style.display = "none";
-          // 清空 recentGrid 避免残留旧内容
           $("recentGrid").innerHTML = "";
           $("recentGrid").className = "";
           $("itemsTitle").textContent = state.activeCategory;
@@ -962,7 +947,7 @@
           state.unlockedData.set(cat, data);
           if (state.activeCategory === cat) {
             input.value = "";
-            UI.renderMain(); // 重建分类栏以更新徽章
+            UI.renderMain();
           }
           UI.toast("分类已解锁");
         } catch (e) {
