@@ -74,6 +74,7 @@
     .locked button{font:inherit;color:#fff;background:var(--accent-2);border:1px solid var(--accent);
       border-radius:8px;padding:9px 16px;cursor:pointer}
     .locked button:hover{background:#0369a1}
+    .locked button:disabled{opacity:.6;cursor:not-allowed}
     .toast-wrap{position:fixed;right:18px;bottom:18px;z-index:80;display:grid;gap:8px;max-width:420px}
     .toast{padding:11px 14px;border-radius:10px;background:var(--panel-2);border:1px solid var(--accent);
       box-shadow:var(--shadow);font-size:13px;animation:slideIn .18s ease}
@@ -81,17 +82,24 @@
     @keyframes slideIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
     footer{text-align:center;color:var(--muted);font-size:12px;padding:24px 0 40px}
     footer a{color:var(--accent);text-decoration:none}
+    .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
     @media(max-width:640px){
       .topbar{padding:12px 16px;flex-wrap:wrap}
       .search{order:3;width:100%;max-width:none;margin-left:0}
       main{padding:18px 16px 60px}.hero h1{font-size:20px}
     }
+    @media(prefers-reduced-motion:reduce){
+      *{animation-duration:.01ms!important;transition-duration:.01ms!important}
+    }
   </style>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-dot"></span><span id="siteTitle">云端导航台</span></div>
-    <div class="search"><input id="searchInput" type="search" placeholder="搜索标题 / 网址 / 分类..." /></div>
+    <div class="brand"><span class="brand-dot" aria-hidden="true"></span><span id="siteTitle">云端导航台</span></div>
+    <div class="search" role="search">
+      <label for="searchInput" class="sr-only">搜索导航条目</label>
+      <input id="searchInput" type="search" placeholder="搜索标题 / 网址 / 分类..." autocomplete="off" />
+    </div>
   </header>
 
   <main>
@@ -100,251 +108,359 @@
       <p>精选网址导航 · 按分类浏览 · 受保护分类需输入密码解锁</p>
     </div>
 
-    <div id="categoryBar" class="chips"></div>
+    <nav id="categoryBar" class="chips" aria-label="分类导航"></nav>
 
-    <div id="lockedNotice" class="locked" style="display:none;">
+    <div id="lockedNotice" class="locked" style="display:none;" role="region" aria-label="受保护分类解锁">
       <h3>🔒 该分类受密码保护</h3>
       <p>输入密码（10~256 位）解锁后即可查看该分类下的条目。</p>
       <div class="row">
-        <input id="unlockPasswordInput" type="password" placeholder="输入分类密码（10~256 位）" />
-        <button id="btnUnlock">解锁并加载</button>
+        <label for="unlockPasswordInput" class="sr-only">分类密码</label>
+        <input id="unlockPasswordInput" type="password" placeholder="输入分类密码（10~256 位）" autocomplete="off" />
+        <button id="btnUnlock" type="button">解锁并加载</button>
       </div>
     </div>
 
-    <div id="recentSection" style="display:none;">
-      <div class="section-title">最近更新</div>
+    <section id="recentSection" style="display:none;" aria-labelledby="recentTitle">
+      <div class="section-title" id="recentTitle">最近更新</div>
       <div id="recentGrid" class="grid"></div>
-    </div>
+    </section>
 
-    <div class="section-title" id="itemsTitle">全部导航</div>
-    <div id="itemsGrid" class="skeleton-grid">
-      <div class="skeleton"></div><div class="skeleton"></div>
-      <div class="skeleton"></div><div class="skeleton"></div>
-    </div>
+    <section aria-labelledby="itemsTitle">
+      <div class="section-title" id="itemsTitle">全部导航</div>
+      <div id="itemsGrid" class="skeleton-grid" aria-live="polite">
+        <div class="skeleton"></div><div class="skeleton"></div>
+        <div class="skeleton"></div><div class="skeleton"></div>
+      </div>
+    </section>
   </main>
 
   <footer>Powered by <a href="#" id="footerLink">云端导航台</a></footer>
-  <div class="toast-wrap" id="toastWrap"></div>
+  <div class="toast-wrap" id="toastWrap" role="status" aria-live="polite"></div>
 
   <script>
-    // 你的 Worker 接口地址
-    const DEFAULT_API = "https://jj.xiaohe1999.dpdns.org";
+  (() => {
+    "use strict";
 
-    const state = {
-      apiBase: new URLSearchParams(location.search).get("api") || DEFAULT_API,
-      publicData: { lines: [], catColors: {}, recent: [], protectedCategories: [] },
-      activeCategory: "__ALL__",
-      unlockedCategoryData: null,
-      search: "",
-    };
+    /* ============================================================
+     * 1. 配置与常量
+     * ============================================================ */
+    const CONFIG = Object.freeze({
+      DEFAULT_API: "https://jj.xiaohe1999.dpdns.org",
+      ALL_CATEGORY: "__ALL__",
+      FALLBACK_CATEGORY: "未分类",
+      DEFAULT_COLOR: "#38bdf8",
+      PASSWORD_MIN: 10,
+      PASSWORD_MAX: 256,
+      SEARCH_DEBOUNCE_MS: 200,
+      TOAST_DURATION_MS: 3000,
+      ENDPOINTS: Object.freeze({
+        PUBLIC_GET: "/public/get",
+        CATEGORY_VERIFY: "/api/category/password/verify",
+        CATEGORY_DATA: "/api/category/data",
+      }),
+    });
 
+    /* ============================================================
+     * 2. 工具函数
+     * ============================================================ */
     const $ = (id) => document.getElementById(id);
 
-    function apiUrl(path) {
-      const base = state.apiBase.trim().replace(/\/+$/, "");
-      return `${base}${path}`;
-    }
-
-    async function api(path, { method = "GET", body } = {}) {
-      const opts = { method, credentials: "include", headers: {} };
-      if (body !== undefined) {
-        opts.headers["Content-Type"] = "application/json";
-        opts.body = typeof body === "string" ? body : JSON.stringify(body);
-      }
-      const res = await fetch(apiUrl(path), opts);
-      const text = await res.text();
-      let data;
-      try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
-      if (!res.ok) {
-        const err = new Error(data?.error || `HTTP ${res.status}`);
-        err.status = res.status;
-        throw err;
-      }
-      return data;
-    }
-
-    // —— 分类名统一规范化（与后端约定一致）——
-    function normalizeCategory(raw) {
+    const normalizeCategory = (raw) => {
       const s = String(raw ?? "").trim();
-      return s || "未分类";
-    }
+      return s || CONFIG.FALLBACK_CATEGORY;
+    };
 
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, (m) => ({
-        "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+    const escapeHtml = (s) =>
+      String(s).replace(/[&<>"']/g, (m) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
       }[m]));
-    }
-    function hostOf(u) { try { return new URL(u).host; } catch { return ""; } }
-    function isSafeUrl(u) {
-      try { const p = new URL(u); return p.protocol === "https:" || p.protocol === "http:"; }
-      catch { return false; }
-    }
-    function toast(msg, isError = false) {
-      const el = document.createElement("div");
-      el.className = "toast" + (isError ? " error" : "");
-      el.textContent = msg;
-      $("toastWrap").appendChild(el);
-      setTimeout(() => {
-        el.style.opacity = "0"; el.style.transform = "translateY(6px)";
-        el.style.transition = "all .2s"; setTimeout(() => el.remove(), 220);
-      }, 3000);
-    }
 
-    function getProtectedSet() {
-      return new Set((state.publicData.protectedCategories || []).map(normalizeCategory));
-    }
+    const hostOf = (u) => {
+      try { return new URL(u).host; } catch { return ""; }
+    };
 
-    function getCategories() {
-      const set = new Set(["__ALL__"]);
-      for (const it of state.publicData.lines || []) {
-        set.add(normalizeCategory(it?.category));
-      }
-      for (const c of state.publicData.protectedCategories || []) {
-        set.add(normalizeCategory(c));
-      }
-      return [...set];
-    }
+    const isSafeUrl = (u) => {
+      try {
+        const p = new URL(u);
+        return p.protocol === "https:" || p.protocol === "http:";
+      } catch { return false; }
+    };
 
-    // 只重建分类栏（搜索时不调用）
-    function renderCategories() {
-      const bar = $("categoryBar");
-      bar.innerHTML = "";
-      const protectedSet = getProtectedSet();
-      for (const cat of getCategories()) {
-        const btn = document.createElement("button");
-        const isProtected = cat !== "__ALL__" && protectedSet.has(cat);
-        btn.className = "chip" + (state.activeCategory === cat ? " active" : "");
-        btn.textContent = cat === "__ALL__" ? "全部" : (isProtected ? `🔒 ${cat}` : cat);
-        btn.onclick = () => selectCategory(cat);
-        bar.appendChild(btn);
-      }
-    }
-
-    function renderCards(container, list, catColors) {
-      container.className = "grid";
-      container.innerHTML = "";
-      const q = state.search.trim().toLowerCase();
-      const filtered = (list || []).filter((it) => {
-        if (!it || typeof it !== "object") return false;
-        if (!q) return true;
-        return `${it.title || ""} ${it.url || ""} ${it.category || ""}`.toLowerCase().includes(q);
-      });
-      if (!filtered.length) {
-        container.className = "";
-        container.innerHTML = `<div class="empty">暂无匹配条目</div>`;
-        return;
-      }
-      for (const it of filtered) {
-        const a = document.createElement("a");
-        a.className = "card";
-        const cat = normalizeCategory(it.category);
-        a.style.setProperty("--cat-color", catColors?.[cat] || "#38bdf8");
-        if (isSafeUrl(it.url)) {
-          a.href = it.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-        } else {
-          a.href = "#";
-          a.onclick = (e) => { e.preventDefault(); toast("链接协议不安全或无效", true); };
-        }
-        a.innerHTML = `
-          <div class="title">${escapeHtml(it.title || it.url || "未命名")}</div>
-          <div class="meta"><span class="cat">${escapeHtml(cat)}</span><span>${escapeHtml(hostOf(it.url))}</span></div>
-        `;
-        container.appendChild(a);
-      }
-    }
-
-    function renderMain({ rebuildCategories = true } = {}) {
-      if (rebuildCategories) renderCategories();
-
-      const protectedSet = getProtectedSet();
-      const catColors = state.publicData.catColors || {};
-      const isProtectedView = state.activeCategory !== "__ALL__" && protectedSet.has(state.activeCategory);
-
-      // 受保护且未解锁：只显示解锁框，不请求数据
-      if (isProtectedView && !state.unlockedCategoryData) {
-        $("lockedNotice").style.display = "grid";
-        $("recentSection").style.display = "none";
-        $("itemsTitle").textContent = state.activeCategory;
-        $("itemsGrid").className = "";
-        $("itemsGrid").innerHTML = "";
-        return;
-      }
-      $("lockedNotice").style.display = "none";
-
-      // 受保护且已解锁
-      if (isProtectedView && state.unlockedCategoryData) {
-        $("recentSection").style.display = (state.unlockedCategoryData.recent || []).length ? "block" : "none";
-        renderCards($("recentGrid"), state.unlockedCategoryData.recent, catColors);
-        $("itemsTitle").textContent = state.activeCategory;
-        renderCards($("itemsGrid"), state.unlockedCategoryData.lines, catColors);
-        return;
-      }
-
-      // 公开视图
-      const lines = state.activeCategory === "__ALL__"
-        ? (state.publicData.lines || [])
-        : (state.publicData.lines || []).filter((i) => normalizeCategory(i?.category) === state.activeCategory);
-
-      $("recentSection").style.display = (state.publicData.recent || []).length ? "block" : "none";
-      renderCards($("recentGrid"), state.publicData.recent, catColors);
-      $("itemsTitle").textContent = state.activeCategory === "__ALL__" ? "全部导航" : state.activeCategory;
-      renderCards($("itemsGrid"), lines, catColors);
-    }
-
-    // 点击分类：受保护分类不自动请求，只显示解锁框
-    async function selectCategory(cat) {
-      state.activeCategory = cat;
-      state.unlockedCategoryData = null;
-      renderMain();
-    }
-
-    async function loadPublic() {
-      const data = await api("/public/get");
-      state.publicData = {
-        lines: Array.isArray(data.lines) ? data.lines : [],
-        catColors: data.catColors && typeof data.catColors === "object" ? data.catColors : {},
-        recent: Array.isArray(data.recent) ? data.recent : [],
-        protectedCategories: Array.isArray(data.protectedCategories) ? data.protectedCategories : [],
+    const debounce = (fn, ms) => {
+      let timer = null;
+      return (...args) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => fn(...args), ms);
       };
-      renderMain();
-    }
-
-    // 搜索防抖，且不重建分类栏
-    let searchTimer = null;
-    $("searchInput").oninput = (e) => {
-      state.search = e.target.value;
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => renderMain({ rebuildCategories: false }), 200);
     };
 
-    // 解锁：verify 成功后显式拉取数据
-    $("btnUnlock").onclick = async () => {
-      try {
-        const pwd = $("unlockPasswordInput").value;
-        if (typeof pwd !== "string" || pwd.length < 10 || pwd.length > 256) {
-          throw new Error("密码长度必须在 10 ~ 256 位之间");
+    /* ============================================================
+     * 3. API 层
+     * ============================================================ */
+    const API = (() => {
+      const base = (new URLSearchParams(location.search).get("api") || CONFIG.DEFAULT_API)
+        .trim().replace(/\/+$/, "");
+
+      const request = async (path, { method = "GET", body } = {}) => {
+        const opts = { method, credentials: "include", headers: {} };
+        if (body !== undefined) {
+          opts.headers["Content-Type"] = "application/json";
+          opts.body = typeof body === "string" ? body : JSON.stringify(body);
         }
-        await api("/api/category/password/verify", {
-          method: "POST",
-          body: { category: state.activeCategory, password: pwd },
-        });
-        $("unlockPasswordInput").value = "";
-        const data = await api(`/api/category/data?category=${encodeURIComponent(state.activeCategory)}`);
-        state.unlockedCategoryData = data;
-        renderMain({ rebuildCategories: false });
-        toast("分类已解锁");
-      } catch (e) { toast(e.message, true); }
+        const res = await fetch(`${base}${path}`, opts);
+        const text = await res.text();
+        let data;
+        try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+        if (!res.ok) {
+          const err = new Error(data?.error || `HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        return data;
+      };
+
+      return {
+        getPublic: () => request(CONFIG.ENDPOINTS.PUBLIC_GET),
+        verifyPassword: (category, password) =>
+          request(CONFIG.ENDPOINTS.CATEGORY_VERIFY, {
+            method: "POST",
+            body: { category, password },
+          }),
+        getCategoryData: (category) =>
+          request(`${CONFIG.ENDPOINTS.CATEGORY_DATA}?category=${encodeURIComponent(category)}`),
+      };
+    })();
+
+    /* ============================================================
+     * 4. 状态管理
+     * ============================================================ */
+    const state = {
+      publicData: { lines: [], catColors: {}, recent: [], protectedCategories: [] },
+      activeCategory: CONFIG.ALL_CATEGORY,
+      unlockedCategoryData: null,
+      search: "",
+      unlocking: false,
     };
 
-    (async function init() {
-      try {
-        await loadPublic();
-      } catch (e) {
-        toast(`加载失败：${e.message}`, true);
-        $("itemsGrid").className = "";
-        $("itemsGrid").innerHTML = `<div class="empty">无法加载导航数据，请检查接口地址或 CORS 配置</div>`;
-      }
+    const getProtectedSet = () =>
+      new Set((state.publicData.protectedCategories || []).map(normalizeCategory));
+
+    const isProtectedCategory = (cat) =>
+      cat !== CONFIG.ALL_CATEGORY && getProtectedSet().has(cat);
+
+    const getCategories = () => {
+      const set = new Set([CONFIG.ALL_CATEGORY]);
+      for (const it of state.publicData.lines || []) set.add(normalizeCategory(it?.category));
+      for (const c of state.publicData.protectedCategories || []) set.add(normalizeCategory(c));
+      return [...set];
+    };
+
+    /* ============================================================
+     * 5. 渲染层
+     * ============================================================ */
+    const UI = (() => {
+      const toast = (msg, isError = false) => {
+        const el = document.createElement("div");
+        el.className = "toast" + (isError ? " error" : "");
+        el.textContent = msg;
+        $("toastWrap").appendChild(el);
+        setTimeout(() => {
+          el.style.opacity = "0";
+          el.style.transform = "translateY(6px)";
+          el.style.transition = "all .2s";
+          setTimeout(() => el.remove(), 220);
+        }, CONFIG.TOAST_DURATION_MS);
+      };
+
+      const renderCategories = () => {
+        const bar = $("categoryBar");
+        bar.innerHTML = "";
+        const protectedSet = getProtectedSet();
+        const frag = document.createDocumentFragment();
+        for (const cat of getCategories()) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          const isProtected = cat !== CONFIG.ALL_CATEGORY && protectedSet.has(cat);
+          btn.className = "chip" + (state.activeCategory === cat ? " active" : "");
+          btn.textContent = cat === CONFIG.ALL_CATEGORY ? "全部" : (isProtected ? `🔒 ${cat}` : cat);
+          btn.setAttribute("aria-pressed", state.activeCategory === cat ? "true" : "false");
+          btn.onclick = () => Actions.selectCategory(cat);
+          frag.appendChild(btn);
+        }
+        bar.appendChild(frag);
+      };
+
+      const renderCards = (container, list, catColors) => {
+        const q = state.search.trim().toLowerCase();
+        const filtered = (list || []).filter((it) => {
+          if (!it || typeof it !== "object") return false;
+          if (!q) return true;
+          return `${it.title || ""} ${it.url || ""} ${it.category || ""}`
+            .toLowerCase().includes(q);
+        });
+
+        if (!filtered.length) {
+          container.className = "";
+          container.innerHTML = `<div class="empty">暂无匹配条目</div>`;
+          return;
+        }
+
+        container.className = "grid";
+        container.innerHTML = "";
+        const frag = document.createDocumentFragment();
+        for (const it of filtered) {
+          const a = document.createElement("a");
+          a.className = "card";
+          const cat = normalizeCategory(it.category);
+          a.style.setProperty("--cat-color", catColors?.[cat] || CONFIG.DEFAULT_COLOR);
+          if (isSafeUrl(it.url)) {
+            a.href = it.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+          } else {
+            a.href = "#";
+            a.onclick = (e) => {
+              e.preventDefault();
+              toast("链接协议不安全或无效", true);
+            };
+          }
+          a.innerHTML = `
+            <div class="title">${escapeHtml(it.title || it.url || "未命名")}</div>
+            <div class="meta"><span class="cat">${escapeHtml(cat)}</span><span>${escapeHtml(hostOf(it.url))}</span></div>
+          `;
+          frag.appendChild(a);
+        }
+        container.appendChild(frag);
+      };
+
+      const renderMain = ({ rebuildCategories = true } = {}) => {
+        if (rebuildCategories) renderCategories();
+
+        const protectedView = isProtectedCategory(state.activeCategory);
+        const catColors = state.publicData.catColors || {};
+
+        // 受保护且未解锁
+        if (protectedView && !state.unlockedCategoryData) {
+          $("lockedNotice").style.display = "grid";
+          $("recentSection").style.display = "none";
+          $("itemsTitle").textContent = state.activeCategory;
+          $("itemsGrid").className = "";
+          $("itemsGrid").innerHTML = "";
+          return;
+        }
+        $("lockedNotice").style.display = "none";
+
+        // 受保护且已解锁
+        if (protectedView && state.unlockedCategoryData) {
+          const { recent = [], lines = [] } = state.unlockedCategoryData;
+          $("recentSection").style.display = recent.length ? "block" : "none";
+          renderCards($("recentGrid"), recent, catColors);
+          $("itemsTitle").textContent = state.activeCategory;
+          renderCards($("itemsGrid"), lines, catColors);
+          return;
+        }
+
+        // 公开视图
+        const lines = state.activeCategory === CONFIG.ALL_CATEGORY
+          ? (state.publicData.lines || [])
+          : (state.publicData.lines || []).filter(
+              (i) => normalizeCategory(i?.category) === state.activeCategory
+            );
+
+        $("recentSection").style.display =
+          (state.publicData.recent || []).length ? "block" : "none";
+        renderCards($("recentGrid"), state.publicData.recent, catColors);
+        $("itemsTitle").textContent =
+          state.activeCategory === CONFIG.ALL_CATEGORY ? "全部导航" : state.activeCategory;
+        renderCards($("itemsGrid"), lines, catColors);
+      };
+
+      return { toast, renderCategories, renderCards, renderMain };
     })();
+
+    /* ============================================================
+     * 6. 行为层
+     * ============================================================ */
+    const Actions = (() => {
+      const selectCategory = async (cat) => {
+        state.activeCategory = cat;
+        state.unlockedCategoryData = null;
+        UI.renderMain();
+      };
+
+      const loadPublic = async () => {
+        const data = await API.getPublic();
+        state.publicData = {
+          lines: Array.isArray(data.lines) ? data.lines : [],
+          catColors: data.catColors && typeof data.catColors === "object" ? data.catColors : {},
+          recent: Array.isArray(data.recent) ? data.recent : [],
+          protectedCategories: Array.isArray(data.protectedCategories) ? data.protectedCategories : [],
+        };
+        UI.renderMain();
+      };
+
+      const unlock = async () => {
+        if (state.unlocking) return;
+        const input = $("unlockPasswordInput");
+        const pwd = input.value;
+        if (typeof pwd !== "string" || pwd.length < CONFIG.PASSWORD_MIN || pwd.length > CONFIG.PASSWORD_MAX) {
+          UI.toast(`密码长度必须在 ${CONFIG.PASSWORD_MIN} ~ ${CONFIG.PASSWORD_MAX} 位之间`, true);
+          return;
+        }
+        const btn = $("btnUnlock");
+        state.unlocking = true;
+        btn.disabled = true;
+        try {
+          await API.verifyPassword(state.activeCategory, pwd);
+          input.value = "";
+          const data = await API.getCategoryData(state.activeCategory);
+          state.unlockedCategoryData = data;
+          UI.renderMain({ rebuildCategories: false });
+          UI.toast("分类已解锁");
+        } catch (e) {
+          UI.toast(e.message, true);
+        } finally {
+          state.unlocking = false;
+          btn.disabled = false;
+        }
+      };
+
+      const setSearch = (value) => {
+        state.search = value;
+        UI.renderMain({ rebuildCategories: false });
+      };
+
+      return { selectCategory, loadPublic, unlock, setSearch };
+    })();
+
+    /* ============================================================
+     * 7. 初始化与事件绑定
+     * ============================================================ */
+    const bindEvents = () => {
+      $("btnUnlock").addEventListener("click", Actions.unlock);
+      $("unlockPasswordInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") Actions.unlock();
+      });
+      $("searchInput").addEventListener(
+        "input",
+        debounce((e) => Actions.setSearch(e.target.value), CONFIG.SEARCH_DEBOUNCE_MS)
+      );
+    };
+
+    const init = async () => {
+      bindEvents();
+      try {
+        await Actions.loadPublic();
+      } catch (e) {
+        UI.toast(`加载失败：${e.message}`, true);
+        $("itemsGrid").className = "";
+        $("itemsGrid").innerHTML =
+          `<div class="empty">无法加载导航数据，请检查接口地址或 CORS 配置</div>`;
+      }
+    };
+
+    init();
+  })();
   </script>
 </body>
 </html>
