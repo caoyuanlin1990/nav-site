@@ -579,7 +579,6 @@
       return isSafeUrl(url) ? url : "";
     };
 
-    /* 用 Array.from 取完整码点，避免 emoji 标题取到半个代理对 */
     const initialOf = (s) => {
       const t = String(s || "").trim();
       if (!t) return "?";
@@ -631,27 +630,42 @@
       publicData: { lines: [], catColors: {}, recent: [], protectedCategories: [] },
       activeCategory: CONFIG.ALL_CATEGORY,
       unlockedData: new Map(),
-      unlockingCats: new Set(),   // 按分类记录解锁中状态
+      unlockingCats: new Set(),
       search: "",
     };
 
-    const getProtectedSet = () =>
-      new Set((state.publicData.protectedCategories || []).map(normalizeCategory));
+    /* 缓存 */
+    let protectedSetCache = null;
+    let publicLinesCache = null;
+    let countMapCache = null;
+    let categoriesCache = null;
+
+    const invalidateCache = () => {
+      protectedSetCache = null;
+      publicLinesCache = null;
+      countMapCache = null;
+      categoriesCache = null;
+    };
+
+    const getProtectedSet = () => {
+      if (protectedSetCache) return protectedSetCache;
+      protectedSetCache = new Set(
+        (state.publicData.protectedCategories || []).map(normalizeCategory)
+      );
+      return protectedSetCache;
+    };
 
     const isProtectedCategory = (cat) =>
       cat !== CONFIG.ALL_CATEGORY && getProtectedSet().has(cat);
 
     const getCategories = () => {
+      if (categoriesCache) return categoriesCache;
       const set = new Set([CONFIG.ALL_CATEGORY]);
       for (const it of state.publicData.lines || []) set.add(normalizeCategory(it?.category));
       for (const c of state.publicData.protectedCategories || []) set.add(normalizeCategory(c));
-      return [...set];
+      categoriesCache = [...set];
+      return categoriesCache;
     };
-
-    /* 缓存：公开条目（剔除受保护分类）与其分类计数 */
-    let publicLinesCache = null;
-    let countMapCache = null;
-    const invalidateCache = () => { publicLinesCache = null; countMapCache = null; };
 
     const getPublicLines = () => {
       if (publicLinesCache) return publicLinesCache;
@@ -671,6 +685,26 @@
         map.set(c, (map.get(c) || 0) + 1);
       }
       countMapCache = map;
+      return map;
+    };
+
+    const matchesSearch = (it, q) => {
+      if (!it || typeof it !== "object") return false;
+      if (!q) return true;
+      return `${it.title || ""} ${it.url || ""} ${it.category || ""}`
+        .toLowerCase().includes(q);
+    };
+
+    /* 一次性构建搜索后的分类计数（含 ALL） */
+    const buildSearchCountMap = (q) => {
+      const map = new Map([[CONFIG.ALL_CATEGORY, 0]]);
+      if (!q) return buildCountMap();
+      for (const it of getPublicLines()) {
+        if (!matchesSearch(it, q)) continue;
+        const c = normalizeCategory(it?.category);
+        map.set(c, (map.get(c) || 0) + 1);
+        map.set(CONFIG.ALL_CATEGORY, map.get(CONFIG.ALL_CATEGORY) + 1);
+      }
       return map;
     };
 
@@ -711,28 +745,26 @@
         }, CONFIG.TOAST_DURATION_MS);
       };
 
-      const matchesSearch = (it, q) => {
-        if (!it || typeof it !== "object") return false;
-        if (!q) return true;
-        return `${it.title || ""} ${it.url || ""} ${it.category || ""}`
-          .toLowerCase().includes(q);
-      };
-
-      const renderStats = () => {
-        const visible = getVisibleLines();
+      /* shown 为 null 表示锁定态；否则显示数字 */
+      const renderStats = (shown) => {
         const totalEl = $("statTotal");
         const lblEl = $("statTotalLbl");
         const q = state.search.trim().toLowerCase();
-        if (visible === null) {
+        if (shown === null || shown === undefined) {
           totalEl.textContent = "—";
           lblEl.textContent = "已锁定";
         } else {
-          const shown = q ? visible.filter((it) => matchesSearch(it, q)).length : visible.length;
           totalEl.textContent = shown;
           lblEl.textContent = q ? "匹配" : "条目";
         }
         const cats = getCategories().filter((c) => c !== CONFIG.ALL_CATEGORY);
         $("statCats").textContent = cats.length;
+      };
+
+      const syncUnlockButton = () => {
+        const btn = $("btnUnlock");
+        if (!btn) return;
+        btn.disabled = state.unlockingCats.has(state.activeCategory);
       };
 
       let lastCatKey = "";
@@ -743,8 +775,8 @@
         const key = cats.map((c) => `${c}|${protectedSet.has(c) ? "p" : "o"}`).join("\u0001");
 
         if (key === lastCatKey && bar.children.length === cats.length) {
-          // 快速路径：只更新激活态与计数，不重建节点
-          const countMap = buildCountMap();
+          const q = state.search.trim().toLowerCase();
+          const countMap = q ? buildSearchCountMap(q) : buildCountMap();
           cats.forEach((cat, i) => {
             const btn = bar.children[i];
             if (!btn) return;
@@ -754,8 +786,11 @@
             const countEl = btn.querySelector(".count");
             if (countEl) {
               const isProtected = cat !== CONFIG.ALL_CATEGORY && protectedSet.has(cat);
-              countEl.textContent = isProtected ? "" : String(countMap.get(cat) || 0);
+              const count = countMap.get(cat) || 0;
+              countEl.textContent = isProtected ? "" : String(count);
               countEl.style.display = isProtected ? "none" : "";
+              const baseName = cat === CONFIG.ALL_CATEGORY ? "全部" : cat;
+              btn.title = q ? `${baseName}（匹配 ${count} 条）` : baseName;
             }
           });
           return;
@@ -793,7 +828,6 @@
         }
       };
 
-      /* 返回过滤后的条目数，供调用方决定区块显隐 */
       const renderCards = (container, list, catColors) => {
         const q = state.search.trim().toLowerCase();
         const filtered = (list || []).filter((it) => matchesSearch(it, q));
@@ -867,6 +901,19 @@
         }, true);
       };
 
+      const renderRecent = (list, catColors) => {
+        const grid = $("recentGrid");
+        let count = 0;
+        if (Array.isArray(list) && list.length) {
+          count = renderCards(grid, list, catColors);
+        } else {
+          grid.innerHTML = "";
+          grid.className = "";
+        }
+        $("recentSection").style.display = count ? "block" : "none";
+        return count;
+      };
+
       const renderMain = ({ rebuildCategories = true } = {}) => {
         if (rebuildCategories) renderCategories();
 
@@ -884,7 +931,8 @@
           $("itemsGrid").innerHTML = "";
           $("searchInput").disabled = true;
           $("searchInput").placeholder = "解锁后可用搜索";
-          renderStats();
+          syncUnlockButton();
+          renderStats(null);
           return;
         }
         $("lockedNotice").style.display = "none";
@@ -893,13 +941,10 @@
 
         if (protectedView && unlocked) {
           const { recent = [], lines = [] } = unlocked;
-          const recentCount = recent.length
-            ? renderCards($("recentGrid"), recent, catColors)
-            : (($("recentGrid").innerHTML = ""), ($("recentGrid").className = ""), 0);
-          $("recentSection").style.display = recentCount ? "block" : "none";
+          renderRecent(recent, catColors);
           $("itemsTitle").textContent = state.activeCategory;
-          renderCards($("itemsGrid"), lines, catColors);
-          renderStats();
+          const shown = renderCards($("itemsGrid"), lines, catColors);
+          renderStats(shown);
           return;
         }
 
@@ -910,19 +955,17 @@
               (i) => normalizeCategory(i?.category) === state.activeCategory
             );
 
-        const publicRecent = state.publicData.recent || [];
-        const recentCount = publicRecent.length
-          ? renderCards($("recentGrid"), publicRecent, catColors)
-          : (($("recentGrid").innerHTML = ""), ($("recentGrid").className = ""), 0);
-        $("recentSection").style.display = recentCount ? "block" : "none";
-
+        renderRecent(state.publicData.recent || [], catColors);
         $("itemsTitle").textContent =
           state.activeCategory === CONFIG.ALL_CATEGORY ? "全部导航" : state.activeCategory;
-        renderCards($("itemsGrid"), lines, catColors);
-        renderStats();
+        const shown = renderCards($("itemsGrid"), lines, catColors);
+        renderStats(shown);
       };
 
-      return { toast, renderCategories, renderCards, renderMain, renderStats, bindFaviconFallback };
+      return {
+        toast, renderCategories, renderCards, renderMain, renderStats,
+        bindFaviconFallback, syncUnlockButton,
+      };
     })();
 
     /* ============================================================
@@ -942,6 +985,7 @@
           recent: Array.isArray(data.recent) ? data.recent : [],
           protectedCategories: Array.isArray(data.protectedCategories) ? data.protectedCategories : [],
         };
+        state.unlockingCats.clear();
         invalidateCache();
         UI.renderMain();
       };
@@ -958,31 +1002,28 @@
           UI.toast(`密码长度必须在 ${CONFIG.PASSWORD_MIN} ~ ${CONFIG.PASSWORD_MAX} 位之间`, true);
           return;
         }
-        const btn = $("btnUnlock");
         state.unlockingCats.add(cat);
-        btn.disabled = true;
+        UI.syncUnlockButton();
         try {
           await API.verifyPassword(cat, pwd);
           const data = await API.getCategoryData(cat);
           state.unlockedData.set(cat, data);
           if (state.activeCategory === cat) {
             input.value = "";
-            UI.renderMain();
           }
+          UI.renderMain();
           UI.toast("分类已解锁");
         } catch (e) {
           UI.toast(e.message, true);
         } finally {
           state.unlockingCats.delete(cat);
-          // 无条件恢复按钮，避免切分类后永久 disabled
-          if (state.activeCategory === cat) btn.disabled = false;
-          else btn.disabled = false; // 同一 DOM 节点，切走后也要能点
+          UI.syncUnlockButton();
         }
       };
 
       const setSearch = (value) => {
         state.search = value;
-        UI.renderMain(); // 走快速路径更新分类计数
+        UI.renderMain();
       };
 
       return { selectCategory, loadPublic, unlock, setSearch };
